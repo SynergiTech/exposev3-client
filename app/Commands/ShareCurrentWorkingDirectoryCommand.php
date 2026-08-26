@@ -3,12 +3,15 @@
 namespace Expose\Client\Commands;
 
 use Expose\Client\Commands\Concerns\DetectsLocalDevelopmentSites;
+use Expose\Client\Factory;
 use Illuminate\Support\Arr;
+use React\EventLoop\LoopInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Yaml\Yaml;
 use Expose\Client\Commands\Concerns\SharesViteServer;
 
 use function Expose\Common\info;
+use function React\Async\await;
 
 class ShareCurrentWorkingDirectoryCommand extends ShareCommand
 {
@@ -25,14 +28,14 @@ class ShareCurrentWorkingDirectoryCommand extends ShareCommand
 
         $folderName = $this->detectSharedSiteNameFromCwd();
 
-        $host = Arr::get($yaml, 'local-url', $this->prepareSharedHost($folderName . '.' . $this->detectTld()));
+        $host = Arr::get($yaml, 'local-url', 'localhost');
 
         $this->input->setArgument('host', $host);
 
         $subdomain = Arr::get($yaml, 'subdomain', $this->option('subdomain'));
 
         if (!$subdomain) {
-            $this->input->setOption('subdomain', str_replace('.', '-', $folderName));
+            $this->input->setOption('subdomain', strtolower(str_replace(['.', ' '], '-', $folderName)));
         } else {
             $this->input->setOption('subdomain', $subdomain);
         }
@@ -68,8 +71,27 @@ class ShareCurrentWorkingDirectoryCommand extends ShareCommand
         }
     }
 
-    protected function prepareSharedHost($host): string
+    protected function detectSharedSiteNameFromCwd(): string
     {
-        return $this->detectProtocol($host) . $host;
+        $auth = $this->option('auth') ?? config('expose.auth_token', '');
+
+        (new Factory())
+            ->setLoop(app(LoopInterface::class))
+            ->setHost($this->getServerHost())
+            ->setPort($this->getServerPort())
+            ->setAuth($auth)
+            ->createClient();
+
+        $username = null;
+
+        try {
+            $username = await(app('expose.client')->getUsernameForAuthToken($this->getServerPort(), $auth));
+        } catch (\Throwable $e) {
+            if ($e->getMessage() !== 'Closed') {
+                throw $e;
+            }
+        }
+
+        return ($username ?: get_current_user()) . '-' . basename(getcwd());
     }
 }
