@@ -5,9 +5,9 @@
 /.vagrant
 /composer.lock
 .phpunit.result.cache
-expose.php
+./expose.php
 database/expose.db
-.expose.php
+./.expose.php
 .env
 .box_dump
 /database/database.sqlite
