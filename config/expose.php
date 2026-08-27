@@ -14,7 +14,7 @@ return [
     */
     'servers' => [
         'main' => [
-            'host' => 'tunnel.synergi.tech',
+            'host' => 'tunnel-dev.synergi.tech',
             'port' => 443,
         ],
     ],
