@@ -245,7 +245,7 @@ class Client
         return $promise;
     }
 
-    public function getUsernameForAuthToken(int $port, $authToken = ''): PromiseInterface
+    public function getUsernameForAuthToken($authToken = ''): PromiseInterface
     {
         $deferred = new Deferred();
         $promise = $deferred->promise();
@@ -256,27 +256,110 @@ class Client
         connect($wsProtocol."://{$this->configuration->host()}:{$this->configuration->port()}/expose/control?authToken={$authToken}&version={$exposeVersion}", [], [
             'X-Expose-Control' => 'enabled',
         ], $this->loop)
-            ->then(function (WebSocket $clientConnection) use ($port, $deferred, $authToken) {
+            ->then(function (WebSocket $clientConnection) use ($deferred, $authToken) {
                 $this->connectionRetries = 0;
 
                 $connection = ControlConnection::create($clientConnection);
 
-                $connection->authenticateTcp($port);
+                $connection->authenticateLookup();
 
-                $connection->on('authenticationFailed', function ($data) use ($clientConnection, $deferred) {
-                    $this->logger->error($data->message);
+                $timeoutTimer = $this->loop->addTimer(5, function () use ($clientConnection, $deferred, $authToken) {
+                    /**
+                     * The server did not respond to the lookup authentication,
+                     * it might be running an older expose version that only
+                     * knows how to authenticate TCP port shares. Fall back to
+                     * the previous behaviour of sharing a TCP port to resolve
+                     * the user.
+                     */
+                    $clientConnection->close();
+
+                    $this->loop->addTimer(0.1, function () use ($deferred, $authToken) {
+                        $this->getUsernameForAuthTokenBySharingTcpPort($authToken)->then(
+                            function ($username) use ($deferred) {
+                                $deferred->resolve($username);
+                            },
+                            function (\Exception $e) use ($deferred) {
+                                $deferred->reject($e);
+                            }
+                        );
+                    });
+                });
+
+                $connection->on('authenticationFailed', function ($data) use ($clientConnection, $deferred, $timeoutTimer) {
+                    $this->loop->cancelTimer($timeoutTimer);
+
+                    $this->logger->error($data->message ?? 'Authentication failed.');
+
                     $clientConnection->close();
                     $deferred->reject(new \Exception('Closed'));
                 });
 
-                return $connection->on('authenticated', function ($data) use ($clientConnection, $deferred) {
+                return $connection->on('authenticated', function ($data) use ($clientConnection, $deferred, $timeoutTimer) {
+                    $this->loop->cancelTimer($timeoutTimer);
+
                     $clientConnection->close();
                     $deferred->resolve($data->user->name ?? null);
                 });
-            }, function (\Exception $e) use ($deferred, $port, $authToken) {
+            }, function (\Exception $e) use ($deferred, $authToken) {
                 if ($this->connectionRetries > 0) {
-                    $this->retryConnectionOrExit(function () use ($port, $authToken) {
-                        $this->getUsernameForAuthToken($port, $authToken);
+                    $this->retryConnectionOrExit(function () use ($authToken) {
+                        $this->getUsernameForAuthToken($authToken);
+                    });
+
+                    return;
+                }
+
+                $this->logger->error('Could not connect to the server.');
+                $this->logger->error($e->getMessage());
+
+                $this->exit($deferred);
+            });
+
+        return $promise;
+    }
+
+    protected function getUsernameForAuthTokenBySharingTcpPort($authToken = ''): PromiseInterface
+    {
+        $deferred = new Deferred();
+        $promise = $deferred->promise();
+
+        $wsProtocol = $this->configuration->port() === 443 ? 'wss' : 'ws';
+        $exposeVersion = config('app.version');
+
+        connect($wsProtocol."://{$this->configuration->host()}:{$this->configuration->port()}/expose/control?authToken={$authToken}&version={$exposeVersion}", [], [
+            'X-Expose-Control' => 'enabled',
+        ], $this->loop)
+            ->then(function (WebSocket $clientConnection) use ($deferred, $authToken) {
+                $this->connectionRetries = 0;
+
+                $connection = ControlConnection::create($clientConnection);
+
+                $connection->authenticateTcp($this->configuration->port());
+
+                $timeoutTimer = $this->loop->addTimer(5, function () use ($clientConnection, $deferred) {
+                    $clientConnection->close();
+                    $deferred->resolve(null);
+                });
+
+                $connection->on('authenticationFailed', function ($data) use ($clientConnection, $deferred, $timeoutTimer) {
+                    $this->loop->cancelTimer($timeoutTimer);
+
+                    $this->logger->error($data->message ?? 'Authentication failed.');
+
+                    $clientConnection->close();
+                    $deferred->reject(new \Exception('Closed'));
+                });
+
+                return $connection->on('authenticated', function ($data) use ($clientConnection, $deferred, $timeoutTimer) {
+                    $this->loop->cancelTimer($timeoutTimer);
+
+                    $clientConnection->close();
+                    $deferred->resolve($data->user->name ?? null);
+                });
+            }, function (\Exception $e) use ($deferred, $authToken) {
+                if ($this->connectionRetries > 0) {
+                    $this->retryConnectionOrExit(function () use ($authToken) {
+                        $this->getUsernameForAuthTokenBySharingTcpPort($authToken);
                     });
 
                     return;

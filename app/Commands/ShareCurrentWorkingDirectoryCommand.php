@@ -85,7 +85,7 @@ class ShareCurrentWorkingDirectoryCommand extends ShareCommand
         $username = null;
 
         try {
-            $username = await(app('expose.client')->getUsernameForAuthToken($this->getServerPort(), $auth));
+            $username = await(app('expose.client')->getUsernameForAuthToken($auth));
         } catch (\Throwable $e) {
             if ($e->getMessage() !== 'Closed') {
                 throw $e;

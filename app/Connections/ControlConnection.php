@@ -81,6 +81,16 @@ class ControlConnection
         ]));
     }
 
+    public function authenticateLookup()
+    {
+        $this->socket->send(json_encode([
+            'event' => 'authenticate',
+            'data' => [
+                'type' => 'lookup',
+            ],
+        ]));
+    }
+
     public function ping()
     {
         $this->socket->send(json_encode([
